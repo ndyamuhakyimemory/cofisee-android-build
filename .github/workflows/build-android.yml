@@ -1,0 +1,116 @@
+
+name: COFISEE Android APK Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build COFISEE APK
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Accept Android SDK licences
+        run: yes | sdkmanager --licenses || true
+
+      - name: Install Android SDK 35
+        run: |
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Find and extract COFISEE project
+        id: project
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          PROJECT_DIR="$GITHUB_WORKSPACE"
+
+          if [ ! -f "$PROJECT_DIR/settings.gradle" ] || \
+             [ ! -f "$PROJECT_DIR/app/build.gradle" ]; then
+
+            ZIP_FILE="$GITHUB_WORKSPACE/COFISEE-Android-Corrected-Source.zip"
+
+            if [ ! -f "$ZIP_FILE" ]; then
+              ZIP_FILE=$(find "$GITHUB_WORKSPACE" \
+                -type f -name '*.zip' \
+                ! -path '*/.git/*' | head -n 1 || true)
+            fi
+
+            if [ -z "$ZIP_FILE" ] || [ ! -f "$ZIP_FILE" ]; then
+              echo "COFISEE source ZIP not found."
+              echo "Upload COFISEE-Android-Corrected-Source.zip."
+              exit 1
+            fi
+
+            mkdir -p "$RUNNER_TEMP/cofisee-source"
+            unzip -oq "$ZIP_FILE" \
+              -d "$RUNNER_TEMP/cofisee-source"
+
+            PROJECT_DIR="$RUNNER_TEMP/cofisee-source"
+
+            FOUND=false
+            while IFS= read -r file; do
+              candidate="$(dirname "$file")"
+              if [ -f "$candidate/app/build.gradle" ]; then
+                PROJECT_DIR="$candidate"
+                FOUND=true
+                break
+              fi
+            done < <(find "$PROJECT_DIR" \
+              -name settings.gradle \
+              -not -path '*/.gradle/*')
+
+            if [ "$FOUND" != true ]; then
+              echo "Android project not found inside ZIP."
+              exit 1
+            fi
+          fi
+
+          test -f "$PROJECT_DIR/settings.gradle"
+          test -f "$PROJECT_DIR/build.gradle"
+          test -f "$PROJECT_DIR/app/build.gradle"
+          test -f "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
+
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+
+          echo "COFISEE project found successfully."
+
+      - name: Build COFISEE APK
+        run: |
+          gradle --no-daemon \
+            -p "${{ steps.project.outputs.project_dir }}" \
+            clean assembleDebug
+
+      - name: Upload COFISEE APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: COFISEE-Android-APK
+          path: ${{ steps.project.outputs.project_dir }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 30
